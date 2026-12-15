@@ -1,0 +1,14 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "yuai-source-python"
+version = "0.1.0"
+description = "Pure Python source runtime (ctypes FFI to libyuai) and typed ContractSpec codegen for Yuai"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+
+[project.scripts]
+yuai-codegen-python = "yuai_source.codegen:main"
