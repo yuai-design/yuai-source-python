@@ -1,0 +1,38 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout yuai-source-python
+        uses: actions/checkout@v4
+        with:
+          path: yuai-source-python
+
+      - name: Checkout yuai
+        uses: actions/checkout@v4
+        with:
+          repository: yuai-design/yuai
+          path: yuai
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Build libyuai
+        run: cargo build --release --manifest-path yuai/Cargo.toml
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Run smoke tests
+        working-directory: yuai-source-python
+        env:
+          YUAI_LIB_PATH: ${{ github.workspace }}/yuai/target/release/libyuai.so
+        run: python3 -m unittest discover -s tests -v
