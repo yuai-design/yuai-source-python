@@ -1,3 +1,4 @@
+import base64
 import unittest
 
 from yuai_source import (
@@ -64,6 +65,51 @@ component Main {
             signed = sign_snapshot(snap, b"top-secret")
             verified = verify_snapshot(signed, b"top-secret")
             self.assertEqual(verified, snap)
+
+            env = host.handoff(b"top-secret", "/assets/app.ybc", "/_yuai/bridge")
+            self.assertEqual(env["version"], 1)
+            self.assertEqual(env["bundle_url"], "/assets/app.ybc")
+            self.assertEqual(env["bridge_url"], "/_yuai/bridge")
+            self.assertEqual(env["mode"], "hydrate")
+            self.assertEqual(verify_snapshot(base64.b64decode(env["snapshot"]), b"top-secret"), snap)
+
+            state["count"] = 10
+            bridge_res = host.handle_bridge_batch(
+                {
+                    "requests": [
+                        {
+                            "op": "subscribe",
+                            "demand_id": "d-1",
+                            "source": "Metrics",
+                            "query": "summary",
+                            "args": {"env": "stage"},
+                        },
+                        {
+                            "op": "command",
+                            "command_id": 5,
+                            "source": "Metrics",
+                            "command": "reset",
+                            "args": {"env": "stage"},
+                        },
+                        {
+                            "op": "refresh",
+                            "demand_id": "d-1",
+                            "source": "Metrics",
+                            "query": "summary",
+                            "args": {"env": "stage"},
+                        },
+                        {"op": "unsubscribe", "demand_id": "d-1"},
+                    ]
+                }
+            )
+            self.assertEqual(
+                bridge_res["responses"],
+                [
+                    {"type": "data_result", "demand_id": "d-1", "ok": True, "value": "stage:10"},
+                    {"type": "command_result", "command_id": 5, "ok": True, "value": "cleared:stage"},
+                    {"type": "data_result", "demand_id": "d-1", "ok": True, "value": "stage:0"},
+                ],
+            )
 
     def test_codegen_python(self):
         code = generate_python(

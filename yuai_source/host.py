@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import base64
 import ctypes
 import json
 from dataclasses import dataclass, field
@@ -234,6 +235,86 @@ class YuaiHost:
         out_len = ctypes.c_size_t(0)
         ptr = self._lib.yuai_vm_snapshot(self._handle, ctypes.byref(out_len))
         return take_c_bytes(self._lib, ptr, out_len.value)
+
+    def handoff(
+        self,
+        secret: bytes | str,
+        bundle_url: str,
+        bridge_url: str,
+        mode: str = "hydrate",
+    ) -> dict[str, Any]:
+        secret_bytes = secret.encode("utf-8") if isinstance(secret, str) else secret
+        snap = self.snapshot()
+        signed = sign_snapshot(snap, secret_bytes)
+        return {
+            "version": 1,
+            "bundle_url": bundle_url,
+            "snapshot": base64.b64encode(signed).decode("ascii"),
+            "bridge_url": bridge_url,
+            "mode": mode or "hydrate",
+        }
+
+    def handle_bridge_batch(
+        self, requests_or_envelope: dict[str, Any] | list[dict[str, Any]]
+    ) -> dict[str, list[dict[str, Any]]]:
+        requests = (
+            requests_or_envelope.get("requests", [])
+            if isinstance(requests_or_envelope, dict)
+            else list(requests_or_envelope)
+        )
+        responses: list[dict[str, Any]] = []
+        for req in requests:
+            op = req.get("op")
+            if op in ("subscribe", "refresh"):
+                source_name = req.get("source", "")
+                query_name = req.get("query", "")
+                demand_id = req.get("demand_id", "")
+                args = req.get("args") or {}
+                src = self._sources.get(source_name)
+                if not src:
+                    fn = None
+                elif req.get("kind") == "stream":
+                    fn = src.streams.get(query_name, src.queries.get(query_name))
+                else:
+                    fn = src.queries.get(query_name, src.streams.get(query_name))
+                if fn is None:
+                    ok, val = False, f"Unbound query {source_name}.{query_name}"
+                else:
+                    try:
+                        val, ok = fn(args), True
+                    except Exception as exc:
+                        val, ok = str(exc), False
+                responses.append(
+                    {
+                        "type": "data_result",
+                        "demand_id": demand_id,
+                        "ok": ok,
+                        "value": val,
+                    }
+                )
+            elif op == "command":
+                source_name = req.get("source", "")
+                command_name = req.get("command", "")
+                command_id = req.get("command_id", 0)
+                args = req.get("args") or {}
+                src = self._sources.get(source_name)
+                fn = src.commands.get(command_name) if src else None
+                if fn is None:
+                    ok, val = False, f"Unbound command {source_name}.{command_name}"
+                else:
+                    try:
+                        val, ok = fn(args), True
+                    except Exception as exc:
+                        val, ok = str(exc), False
+                responses.append(
+                    {
+                        "type": "command_result",
+                        "command_id": command_id,
+                        "ok": ok,
+                        "value": val,
+                    }
+                )
+        return {"responses": responses}
 
     def _ensure_open(self) -> None:
         if not self._handle:
