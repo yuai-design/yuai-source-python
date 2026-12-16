@@ -3,6 +3,7 @@ from __future__ import annotations
 import base64
 import ctypes
 import json
+import threading
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
@@ -164,6 +165,53 @@ def verify_snapshot(signed: bytes, secret: bytes) -> bytes:
     return take_c_bytes(lib, ptr, out_len.value)
 
 
+def format_sse_frame(response: dict[str, Any]) -> str:
+    """Format a `yuai-wire/v1` `BridgeResponse` dict as an SSE frame (`event: yuai`)."""
+    return f"event: yuai\ndata: {json.dumps(response)}\n\n"
+
+
+class StreamHub:
+    """Thread-safe broadcast hub for real-time `BridgeResponse` push streaming."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._next_id = 0
+        self._clients: dict[int, Callable[[dict[str, Any]], Any]] = {}
+
+    def subscribe(self, listener: Callable[[dict[str, Any]], Any]) -> int:
+        with self._lock:
+            self._next_id += 1
+            client_id = self._next_id
+            self._clients[client_id] = listener
+            return client_id
+
+    def unsubscribe(self, client_id: int) -> None:
+        with self._lock:
+            self._clients.pop(client_id, None)
+
+    def _broadcast(self, response: dict[str, Any]) -> int:
+        with self._lock:
+            listeners = list(self._clients.values())
+        for listener in listeners:
+            listener(response)
+        return len(listeners)
+
+    def push_stream_delta(
+        self, demand_id: str, op: str = "delta", value: Any = None
+    ) -> int:
+        return self._broadcast(
+            {
+                "type": "stream_delta",
+                "demand_id": demand_id,
+                "op": op or "delta",
+                "value": value,
+            }
+        )
+
+    def invalidate(self, demands: list[str]) -> int:
+        return self._broadcast({"type": "invalidate", "demands": list(demands)})
+
+
 class YuaiHost:
     """Pure Python source host driving the Rust Yuai bytecode VM via ctypes FFI."""
 
@@ -209,6 +257,18 @@ class YuaiHost:
     def send_host_event(self, listener_id: str, payload: Any = None) -> None:
         self._dispatch_obj(
             {"type": "host_event", "listener_id": listener_id, "payload": payload}
+        )
+
+    def push_stream_delta(
+        self, demand_id: str, op: str = "delta", value: Any = None
+    ) -> None:
+        self._dispatch_obj(
+            {
+                "type": "stream_delta",
+                "demand_id": demand_id,
+                "op": op or "delta",
+                "value": value,
+            }
         )
 
     def set_target(self, target: Target) -> None:

@@ -1,12 +1,15 @@
 import base64
+import json
 import unittest
 
 from yuai_source import (
     Route,
     SourceBinding,
+    StreamHub,
     Target,
     YuaiHost,
     compile_source,
+    format_sse_frame,
     sign_snapshot,
     verify_snapshot,
 )
@@ -110,6 +113,36 @@ component Main {
                     {"type": "data_result", "demand_id": "d-1", "ok": True, "value": "stage:0"},
                 ],
             )
+
+            # Real-time push streaming: push_stream_delta, format_sse_frame, StreamHub
+            host.push_stream_delta("d-1", "append", {"msg": "live"})
+
+            hub = StreamHub()
+            seen_a = []
+            seen_b = []
+            cid_a = hub.subscribe(seen_a.append)
+            cid_b = hub.subscribe(seen_b.append)
+
+            self.assertEqual(hub.push_stream_delta("d-1", "append", "hello"), 2)
+            self.assertEqual(len(seen_a), 1)
+            self.assertEqual(len(seen_b), 1)
+            self.assertEqual(
+                seen_a[0],
+                {"type": "stream_delta", "demand_id": "d-1", "op": "append", "value": "hello"},
+            )
+
+            sse = format_sse_frame(seen_a[0])
+            self.assertTrue(sse.startswith("event: yuai\ndata: "))
+            self.assertTrue(sse.endswith("\n\n"))
+            parsed = json.loads(sse.removeprefix("event: yuai\ndata: ").removesuffix("\n\n"))
+            self.assertEqual(parsed, seen_a[0])
+
+            hub.unsubscribe(cid_b)
+            self.assertEqual(hub.invalidate(["d-1", "d-2"]), 1)
+            self.assertEqual(seen_a[1], {"type": "invalidate", "demands": ["d-1", "d-2"]})
+            self.assertEqual(len(seen_b), 1)
+            hub.unsubscribe(cid_a)
+            self.assertEqual(hub.invalidate(["d-1"]), 0)
 
     def test_codegen_python(self):
         code = generate_python(
