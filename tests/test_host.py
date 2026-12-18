@@ -29,6 +29,7 @@ def find_tag(nodes, tag):
 class TestYuaiSourcePython(unittest.TestCase):
     def test_end_to_end_ffi_host_and_signing(self):
         src = """
+use generic.*
 source Metrics {
   query summary(env: String) : String
   command reset(env: String) : Result(String, String) invalidates [summary]
